@@ -64,3 +64,27 @@ fn resolve_relative_paths() {
     AssertEq(url.ResolvePath("/a", "/root/x"), "/root/x");
     AssertEq(url.ResolvePath("/a/b/", "./c/"), "/a/b/c/");
 }
+
+@Test
+fn resolves_relative_references() {
+    let base = "https://example.com/a/b/page?x=1#top";
+    AssertEq(url.Resolve(base, "https://other.test/z"), "https://other.test/z");
+    AssertEq(url.Resolve(base, "//cdn.test/img.png"), "https://cdn.test/img.png");
+    AssertEq(url.Resolve(base, "../c/item?q=2"), "https://example.com/a/c/item?q=2");
+    AssertEq(url.Resolve(base, "/root"), "https://example.com/root");
+    AssertEq(url.Resolve(base, "?y=2"), "https://example.com/a/b/page?y=2");
+    AssertEq(url.Resolve(base, "#sec"), "https://example.com/a/b/page?x=1#sec");
+    AssertEq(url.Resolve("http://localhost:8080", "/x"), "http://localhost:8080/x");
+}
+
+@Test
+fn query_pairs_and_add_keep_order_and_replace_duplicates() {
+    let pairs = url.QueryPairs("?a=1&a=2&b=x%20y&flag");
+    AssertEq(pairs.Len(), 4);
+    AssertEq(pairs.Get(1).Get(0), "a");
+    AssertEq(pairs.Get(1).Get(1), "2");
+    AssertEq(pairs.Get(2).Get(1), "x y");
+    AssertEq(pairs.Get(3).Get(1), "");
+    AssertEq(url.QueryAdd("https://e.test/p?a=1&a=2#h", "a", "3"), "https://e.test/p?a=3#h");
+    AssertEq(url.QueryAdd("https://e.test/p", "q", "a b"), "https://e.test/p?q=a%20b");
+}

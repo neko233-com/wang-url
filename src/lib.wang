@@ -226,3 +226,118 @@ pub fn ResolvePath(base_path: string, relative: string) -> string {
     if (full.EndsWith("/") && out != "/") { out += "/"; }
     return out;
 }
+
+fn Origin(u: Url) -> string {
+    var out: string = "";
+    if (u.Scheme != "") { out += u.Scheme + "://"; }
+    if (u.User != "") { out += u.User + "@"; }
+    out += u.Host;
+    if (u.Port > 0) { out += ":" + "{u.Port}"; }
+    return out;
+}
+
+// RFC 3986-style reference resolution for absolute, scheme-relative,
+// root-relative, path-relative, query-only and fragment-only references.
+pub fn Resolve(base_raw: string, reference: string) -> string {
+    if (reference.StartsWith("http://") || reference.StartsWith("https://") || reference.StartsWith("ws://") || reference.StartsWith("wss://")) {
+        return reference;
+    }
+    let base: Url = Parse(base_raw);
+    if (reference.StartsWith("//")) { return base.Scheme + ":" + reference; }
+    var rest: string = reference;
+    if (rest.StartsWith("#")) { return Origin(base) + base.Path + QueryPart(base.Query) + rest; }
+    if (rest.StartsWith("?")) { return Origin(base) + base.Path + rest; }
+    var fragment: string = "";
+    var hash: int64 = rest.IndexOf("#");
+    if (hash >= 0) {
+        fragment = rest.Substr((hash + 1) as int32, rest.Len() - (hash + 1) as int32);
+        rest = rest.Substr(0, hash as int32);
+    }
+    var query: string = "";
+    var q: int64 = rest.IndexOf("?");
+    if (q >= 0) {
+        query = rest.Substr((q + 1) as int32, rest.Len() - (q + 1) as int32);
+        rest = rest.Substr(0, q as int32);
+    }
+    var path: string = rest;
+    if (path == "") { path = base.Path; if (path == "") { path = "/"; } }
+    else { path = ResolvePath(base.Path, path); }
+    return Origin(base) + path + QueryPart(query) + FragmentPart(fragment);
+}
+
+fn QueryPart(query: string) -> string {
+    if (query == "") { return ""; }
+    return "?" + query;
+}
+
+fn FragmentPart(fragment: string) -> string {
+    if (fragment == "") { return ""; }
+    return "#" + fragment;
+}
+
+// Parses query preserving order and duplicate keys.
+pub fn QueryPairs(query: string) -> List<List<string>> {
+    let out: List<List<string>> = List.New();
+    var q: string = query;
+    if (q.StartsWith("?")) { q = q.Substr(1, q.Len() - 1); }
+    let parts = q.Split("&");
+    var i: int64 = 0;
+    while (i < parts.Len()) {
+        let pair: string = parts.Get(i as int32);
+        if (pair != "") {
+            let eq: int64 = pair.IndexOf("=");
+            let row: List<string> = List.New();
+            if (eq >= 0) {
+                row.Push(PercentDecode(pair.Substr(0, eq as int32)));
+                row.Push(PercentDecode(pair.Substr((eq + 1) as int32, pair.Len() - (eq + 1) as int32)));
+            } else {
+                row.Push(PercentDecode(pair));
+                row.Push("");
+            }
+            out.Push(row);
+        }
+        i += 1;
+    }
+    return out;
+}
+
+// Replaces existing key(s) or appends a new encoded query parameter.
+pub fn QueryAdd(raw_url: string, key: string, value: string) -> string {
+    var base: string = raw_url;
+    var fragment: string = "";
+    var hash: int64 = base.IndexOf("#");
+    if (hash >= 0) {
+        fragment = base.Substr(hash as int32, base.Len() - hash as int32);
+        base = base.Substr(0, hash as int32);
+    }
+    var path: string = base;
+    var query: string = "";
+    var q: int64 = base.IndexOf("?");
+    if (q >= 0) {
+        path = base.Substr(0, q as int32);
+        query = base.Substr((q + 1) as int32, base.Len() - (q + 1) as int32);
+    }
+    let pairs = QueryPairs(query);
+    var out: string = "";
+    var replaced: bool = false;
+    var i: int64 = 0;
+    while (i < pairs.Len()) {
+        let row = pairs.Get(i as int32);
+        if (row.Get(0) == key) {
+            if (!replaced) {
+                if (out != "") { out += "&"; }
+                out += PercentEncode(key) + "=" + PercentEncode(value);
+                replaced = true;
+            }
+        } else {
+            if (out != "") { out += "&"; }
+            out += PercentEncode(row.Get(0)) + "=" + PercentEncode(row.Get(1));
+        }
+        i += 1;
+    }
+    if (!replaced) {
+        if (out != "") { out += "&"; }
+        out += PercentEncode(key) + "=" + PercentEncode(value);
+    }
+    return path + "?" + out + fragment;
+}
