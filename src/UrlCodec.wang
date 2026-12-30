@@ -1,0 +1,303 @@
+import Uri;
+
+// wang-url — URL parsing, percent encoding/decoding, query string parsing and building.
+
+pub class Url {
+    Code: string;
+    PortText: string;
+    HasQuery: bool;
+    HasFragment: bool;
+    Ok: bool;
+    Scheme: string;
+    Host: string;
+    Port: int64;
+    Path: string;
+    Query: string;
+    Fragment: string;
+    User: string;
+}
+
+pub class Decoded {
+    Ok: bool;
+    Code: string;
+    Value: string;
+}
+
+pub fn PercentEncode(text: string) -> string {
+    if (text.Len() > 65536) { return ""; }
+    return Uri.escape(text);
+}
+
+// Preserve historical form '+' handling, but checked syntax and UTF-8.
+pub fn PercentDecodeChecked(text: string) -> Decoded {
+    if (text.Len() > 65536) { return new Decoded { Ok: false, Code: "input_limit", Value: "" }; }
+    const d = Uri.form_unescape(text);
+    return new Decoded { Ok: d.ok, Code: d.code, Value: d.value };
+}
+
+pub fn PercentDecode(text: string) -> string {
+    return PercentDecodeChecked(text).Value;
+}
+
+pub class QueryResult {
+    Ok: bool;
+    Code: string;
+    Rows: List<List<string>>;
+}
+
+pub fn QueryPairsChecked(query: string) -> QueryResult {
+    if (query.Len() > 65536) { return new QueryResult { Ok: false, Code: "input_limit", Rows: List.New() }; }
+    var q: string = query;
+    if (q.StartsWith("?")) { q = q.Substr(1, q.Len() - 1); }
+    const parsed = Uri.form(q, 1024);
+    if (!parsed.ok) { return new QueryResult { Ok: false, Code: parsed.code, Rows: List.New() }; }
+    const rows: List<List<string>> = List.New();
+    var i: int32 = 0;
+    while (i < parsed.pairs.Len()) {
+        const item = parsed.pairs.Get(i);
+        const row: List<string> = List.New();
+        row.Push(item.key);
+        row.Push(item.value);
+        rows.Push(row);
+        i += 1;
+    }
+    return new QueryResult { Ok: true, Code: "", Rows: rows };
+}
+
+pub fn QueryParse(query: string) -> Map<string, string> {
+    const out: Map<string, string> = Map.New();
+    const parsed = QueryPairsChecked(query);
+    if (!parsed.Ok) { return out; }
+    var i: int32 = 0;
+    while (i < parsed.Rows.Len()) {
+        const row = parsed.Rows.Get(i);
+        if (!out.Has(row.Get(0))) { out.Set(row.Get(0), row.Get(1)); }
+        i += 1;
+    }
+    return out;
+}
+
+pub fn QueryStringify(params: Map<string, string>) -> string {
+    if (params.Len() > 1024) { return ""; }
+    const keys = params.Keys();
+    const sorted: List<string> = List.New();
+    var i: int64 = 0;
+    while (i < keys.Len()) { sorted.Push(keys.Get(i as int32)); i += 1; }
+    var a: int64 = 1;
+    while (a < sorted.Len()) {
+        const cur: string = sorted.Get(a as int32);
+        var b: int64 = a - 1;
+        while (b >= 0 && sorted.Get(b as int32) > cur) {
+            sorted.Set((b + 1) as int32, sorted.Get(b as int32));
+            b -= 1;
+        }
+        sorted.Set((b + 1) as int32, cur);
+        a += 1;
+    }
+    var out: string = "";
+    i = 0;
+    while (i < sorted.Len()) {
+        const k: string = sorted.Get(i as int32);
+        if (i > 0) { out += "&"; }
+        const value: string = params.Get(k);
+        if (k.Len() > 65536 || value.Len() > 65536) { return ""; }
+        out += PercentEncode(k) + "=" + PercentEncode(value);
+        if (out.Len() > 65536) { return ""; }
+        i += 1;
+    }
+    return out;
+}
+
+fn Invalid(code: string) -> Url {
+    return new Url { Ok: false, Code: code, Scheme: "", Host: "", Port: 0, PortText: "",
+        Path: "", Query: "", Fragment: "", User: "", HasQuery: false, HasFragment: false };
+}
+
+fn UserinfoValid(user: string) -> bool {
+    if (user == "") { return false; }
+    var i: int32 = 0;
+    while (i < user.Len()) {
+        const c: string = user.Substr(i, 1);
+        if (!((c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || (c >= "0" && c <= "9") ||
+            "-._~!$&'()*+,;=:%".IndexOf(c) >= 0)) { return false; }
+        i += 1;
+    }
+    return Uri.unescape(user).ok;
+}
+
+pub fn Parse(raw: string) -> Url {
+    if (raw.Len() > 65536) { return Invalid("input_limit"); }
+    var authorityStart: int32 = -1;
+    var scheme: string = "";
+    var sep: int32 = raw.IndexOf("://") as int32;
+    var initial: int32 = 0;
+    while (initial < raw.Len() && initial < sep) {
+        const c: string = raw.Substr(initial, 1);
+        if (c == "/" || c == "?" || c == "#") { sep = -1; break; }
+        initial += 1;
+    }
+    if (sep > 0) {
+        scheme = raw.Substr(0, sep);
+        const lower = scheme.ToLower();
+        if (lower != "http" && lower != "https" && lower != "ws" && lower != "wss") { return Invalid("unsupported_scheme"); }
+        authorityStart = sep + 3;
+    } else if (raw.StartsWith("//")) { authorityStart = 2; }
+    var user: string = "";
+    var normalized: string = raw;
+    if (authorityStart >= 0) {
+        var stop: int32 = authorityStart;
+        while (stop < raw.Len()) {
+            const c: string = raw.Substr(stop, 1);
+            if (c == "/" || c == "?" || c == "#") { break; }
+            stop += 1;
+        }
+        const authority: string = raw.Substr(authorityStart, stop - authorityStart);
+        const at: int32 = authority.IndexOf("@") as int32;
+        if (at >= 0) {
+            user = authority.Substr(0, at);
+            if (!UserinfoValid(user)) { return Invalid("bad_userinfo"); }
+            normalized = raw.Substr(0, authorityStart) + raw.Substr(authorityStart + at + 1, raw.Len() - authorityStart - at - 1);
+        }
+    }
+    if (scheme.ToLower() == "ws" || scheme.ToLower() == "wss") {
+        var replacement: string = "http";
+        if (scheme.ToLower() == "wss") { replacement = "https"; }
+        normalized = replacement + normalized.Substr(sep, normalized.Len() - sep);
+    }
+    const a = Uri.parse(normalized);
+    if (!a.ok) { return Invalid(a.code); }
+    var port: int64 = 0;
+    var pi: int32 = 0;
+    while (pi < a.port.Len()) {
+        port = port * 10 + (a.port.Substr(pi, 1).ToInt() as int64);
+        pi += 1;
+    }
+    return new Url { Ok: true, Code: "", Scheme: scheme, Host: a.host, Port: port, PortText: a.port,
+        Path: a.path, Query: a.query, Fragment: a.fragment, User: user, HasQuery: a.has_query, HasFragment: a.has_fragment };
+}
+
+pub fn Stringify(u: Url) -> string {
+    if (!u.Ok) { return ""; }
+    var out: string = "";
+    if (u.Scheme != "") { out += u.Scheme + ":"; }
+    if (u.Host != "") {
+        out += "//";
+        if (u.User != "") { out += u.User + "@"; }
+        out += u.Host;
+        if (u.PortText != "") { out += ":" + u.PortText; }
+        else if (u.Port > 0) { out += ":" + ToString(u.Port); }
+    }
+    out += u.Path;
+    if (u.HasQuery || u.Query != "") { out += "?" + u.Query; }
+    if (u.HasFragment || u.Fragment != "") { out += "#" + u.Fragment; }
+    if (!Parse(out).Ok) { return ""; }
+    return out;
+}
+
+fn UriText(u: Url) -> string {
+    var scheme: string = u.Scheme;
+    if (scheme.ToLower() == "ws") { scheme = "http"; }
+    if (scheme.ToLower() == "wss") { scheme = "https"; }
+    var out: string = "";
+    if (u.Host != "") {
+        if (scheme != "") { out += scheme + ":"; }
+        out += "//" + u.Host;
+        if (u.PortText != "") { out += ":" + u.PortText; }
+    }
+    out += u.Path;
+    if (u.HasQuery) { out += "?" + u.Query; }
+    if (u.HasFragment) { out += "#" + u.Fragment; }
+    return out;
+}
+
+pub fn Resolve(base_raw: string, reference: string) -> string {
+    const base = Parse(base_raw);
+    const ref = Parse(reference);
+    if (!base.Ok || !ref.Ok || base.Scheme == "" || base.Host == "") { return ""; }
+    const result = Uri.resolve(UriText(base), UriText(ref));
+    if (!result.ok) { return ""; }
+    var user: string = ref.User;
+    var scheme: string = ref.Scheme;
+    if (ref.Host == "") { user = base.User; }
+    if (scheme == "") { scheme = base.Scheme; }
+    var out: string = scheme + "://";
+    if (user != "") { out += user + "@"; }
+    out += result.host;
+    if (result.port != "") { out += ":" + result.port; }
+    out += result.path;
+    if (result.has_query) { out += "?" + result.query; }
+    if (result.has_fragment) { out += "#" + result.fragment; }
+    return out;
+}
+
+pub fn ResolvePath(base_path: string, relative: string) -> string {
+    const norm = Parse(base_path);
+    const ref = Parse(relative);
+    if (!norm.Ok || !ref.Ok || norm.Host != "" || ref.Host != "" || norm.HasQuery || norm.HasFragment || ref.HasQuery || ref.HasFragment) { return ""; }
+    var path: string = base_path;
+    if (!path.StartsWith("/")) { path = "/" + path; }
+    const result = Uri.resolve("https://example.invalid" + path, relative);
+    if (!result.ok) { return ""; }
+    return result.path;
+}
+
+pub fn QueryPairs(query: string) -> List<List<string>> {
+    const parsed = QueryPairsChecked(query);
+    const rows: List<List<string>> = List.New();
+    var i: int32 = 0;
+    while (i < parsed.Rows.Len()) {
+        const item = parsed.Rows.Get(i);
+        const row: List<string> = List.New();
+        row.Push(item.Get(0));
+        row.Push(item.Get(1));
+        rows.Push(row);
+        i += 1;
+    }
+    return rows;
+}
+
+// Replaces existing key(s) or appends a new encoded query parameter.
+pub fn QueryAdd(raw_url: string, key: string, value: string) -> string {
+    var base: string = raw_url;
+    var fragment: string = "";
+    var hash: int64 = base.IndexOf("#");
+    if (hash >= 0) {
+        fragment = base.Substr(hash as int32, base.Len() - hash as int32);
+        base = base.Substr(0, hash as int32);
+    }
+    var path: string = base;
+    var query: string = "";
+    var q: int64 = base.IndexOf("?");
+    if (q >= 0) {
+        path = base.Substr(0, q as int32);
+        query = base.Substr((q + 1) as int32, base.Len() - (q + 1) as int32);
+    }
+    const parsed = QueryPairsChecked(query);
+    if (!parsed.Ok || !Parse(raw_url).Ok || key.Len() > 65536 || value.Len() > 65536) { return ""; }
+    const pairs = parsed.Rows;
+    var out: string = "";
+    var replaced: bool = false;
+    var i: int64 = 0;
+    while (i < pairs.Len()) {
+        const row = pairs.Get(i as int32);
+        if (row.Get(0) == key) {
+            if (!replaced) {
+                if (out != "") { out += "&"; }
+                out += PercentEncode(key) + "=" + PercentEncode(value);
+                replaced = true;
+            }
+        } else {
+            if (out != "") { out += "&"; }
+            out += PercentEncode(row.Get(0)) + "=" + PercentEncode(row.Get(1));
+        }
+        if (out.Len() > 65536) { return ""; }
+        i += 1;
+    }
+    if (!replaced) {
+        if (out != "") { out += "&"; }
+        out += PercentEncode(key) + "=" + PercentEncode(value);
+    }
+    const result: string = path + "?" + out + fragment;
+    if (!Parse(result).Ok) { return ""; }
+    return result;
+}

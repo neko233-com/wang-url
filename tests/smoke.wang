@@ -1,10 +1,10 @@
-import "../src/lib.wang" as url;
+import "../src/UrlCodec.wang" as UrlCodec;
 
 fn main() {
-    let u = url.Parse("https://example.com:8443/path?x=1#h");
+    const u = UrlCodec.Parse("https://example.com:8443/path?x=1#h");
     Io.Println(u.Scheme);
     Io.Println(u.Host);
     Io.Println(u.Port);
-    Io.Println(url.PercentDecode("a%20b"));
-    Io.Println(url.Stringify(u));
+    Io.Println(UrlCodec.PercentDecode("a%20b"));
+    Io.Println(UrlCodec.Stringify(u));
 }
